@@ -1,5 +1,2 @@
-Study Relay 2.0 — new standalone implementation. Python 3.9+; modern Chrome. No dependencies.
-Linux: sh start.sh
-Windows: py server.py
-Open http://127.0.0.1:8765/ in Chrome. For extension, chrome://extensions > Developer mode > Load unpacked > extension folder.
-Import JSON arrays such as [{"question":"2+2?","choices":["3","4"],"answer":1}]. Answer indexes start at zero. Statistics persist in practice.sqlite3. This is a local practice tool, not a live Blooket integration. Server binds only to loopback. Chrome is the client, not a separate hosted server.
+# Study Relay 3
+Install Python 3.10+ and run `python -m pip install -r requirements.txt`, then `python -m uvicorn server:app --host 127.0.0.1 --port 8765`. Linux can use `sh start.sh`. Open http://127.0.0.1:8765 and paste the token printed in the terminal. Import a JSON array of objects with question and answer strings. Chrome: chrome://extensions, developer mode, Load unpacked, select extension folder. Docker: `docker build -t relay .` then `docker run --rm -p 127.0.0.1:8765:8765 relay` (container database is ephemeral). Local use only; no public deployment or third-party game integration. Status is public to local clients; grading and history require token. Worker count is configured capacity, not a measured running process count. Graph shows actual outstanding grading jobs. No multiplayer or React build in this release.
