@@ -1,37 +1,57 @@
-import json, time, sqlite3, os
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import asyncio, os, time, sqlite3, secrets, json
+from concurrent.futures import ProcessPoolExecutor
+from fastapi import FastAPI, WebSocket, HTTPException, Request
+from fastapi.responses import FileResponse
 from pathlib import Path
-ROOT=Path(__file__).resolve().parent
-START=time.monotonic()
-DB=ROOT/'practice.sqlite3'
+from contextlib import asynccontextmanager
+ROOT=Path(__file__).parent
+DB=ROOT/'relay.db'
+TOKEN=os.environ.get('RELAY_TOKEN') or secrets.token_urlsafe(24)
+START=time.monotonic(); active=0; completed=0; clients=0
+
 def db():
-    c=sqlite3.connect(DB,timeout=5)
-    c.execute('CREATE TABLE IF NOT EXISTS attempts(correct INTEGER, elapsed REAL)')
-    return c
-class Handler(BaseHTTPRequestHandler):
-    def send(self,status,data,kind='application/json'):
-        if kind=='application/json': data=json.dumps(data).encode()
-        self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(data)
-    def do_GET(self):
-        if self.path=='/api/health': self.send(200,{'online':True,'uptime':round(time.monotonic()-START,2)}); return
-        if self.path=='/api/stats':
-            with db() as c: n,k,a=c.execute('SELECT count(*),coalesce(sum(correct),0),coalesce(avg(elapsed),0) FROM attempts').fetchone()
-            self.send(200,{'attempts':n,'correct':k,'average_ms':round(a)}); return
-        files={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/worker.js':('worker.js','text/javascript')}
-        if self.path in files:
-            name,kind=files[self.path]; self.send(200,(ROOT/name).read_bytes(),kind); return
-        self.send(404,{'error':'Not found'})
-    def do_POST(self):
-        if self.path!='/api/attempt': self.send(404,{'error':'Not found'}); return
-        if self.headers.get('Content-Type')!='application/json': self.send(415,{'error':'JSON required'}); return
-        if self.headers.get('Origin') not in (None,'http://127.0.0.1:8765'): self.send(403,{'error':'Origin denied'}); return
-        try:
-            n=int(self.headers.get('Content-Length','0')); assert 0<n<=4096
-            d=json.loads(self.rfile.read(n)); assert type(d['correct']) is bool and type(d['elapsed']) in (int,float) and 0<=d['elapsed']<=86400000
-            with db() as c: c.execute('INSERT INTO attempts VALUES (?,?)',(int(d['correct']),d['elapsed']))
-            self.send(200,{'saved':True})
-        except (ValueError,KeyError,AssertionError,TypeError): self.send(400,{'error':'Invalid attempt'})
-if __name__=='__main__':
-    with db(): pass
-    print('Listening at http://127.0.0.1:8765',flush=True)
-    ThreadingHTTPServer(('127.0.0.1',8765),Handler).serve_forever()
+    c=sqlite3.connect(DB); c.execute('CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, name TEXT, score INTEGER, total INTEGER, created REAL)'); return c
+
+def grade(items):
+    return [{'correct':str(i['response']).strip().casefold()==str(i['answer']).strip().casefold(),'answer':i['answer']} for i in items]
+@asynccontextmanager
+async def lifespan(app):
+    global pool
+    pool=ProcessPoolExecutor(max_workers=2); db().close(); print('Relay access token:',TOKEN,flush=True)
+    yield
+    pool.shutdown(cancel_futures=True)
+app=FastAPI(lifespan=lifespan)
+def auth(token):
+    if not secrets.compare_digest(token or '',TOKEN): raise HTTPException(401,'Invalid token')
+def stats():
+    with db() as c: count=c.execute('SELECT COUNT(*) FROM results').fetchone()[0]
+    return dict(uptime=round(time.monotonic()-START),active=active,completed=completed,clients=clients,sessions=count,workers=2,cpu_count=os.cpu_count())
+@app.get('/')
+def home(): return FileResponse(ROOT/'index.html')
+@app.get('/api/status')
+def status(): return stats()
+@app.get('/api/results')
+def results(request:Request):
+    auth(request.headers.get('x-relay-token'))
+    with db() as c: return [dict(zip(['name','score','total','created'],r)) for r in c.execute('SELECT name,score,total,created FROM results ORDER BY id DESC LIMIT 50')]
+@app.post('/api/grade')
+async def submit(request:Request):
+    global active,completed
+    auth(request.headers.get('x-relay-token')); data=await request.json(); items=data.get('items',[])
+    if not isinstance(items,list) or not 1<=len(items)<=500 or any(not isinstance(i,dict) or not all(k in i for k in ('answer','response')) for i in items): raise HTTPException(400,'Invalid question set')
+    if active>=16: raise HTTPException(429,'Queue full')
+    active+=1
+    try:
+        out=await asyncio.get_running_loop().run_in_executor(pool,grade,items); score=sum(i['correct'] for i in out)
+        with db() as c: c.execute('INSERT INTO results(name,score,total,created) VALUES(?,?,?,?)',(str(data.get('name','Practice'))[:100],score,len(out),time.time()))
+        completed+=1; return dict(score=score,total=len(out),details=out)
+    finally: active-=1
+@app.websocket('/ws')
+async def ws(socket:WebSocket):
+    global clients
+    await socket.accept(); clients+=1
+    try:
+        while True:
+            await socket.send_json(stats()); await asyncio.sleep(1)
+    except Exception: pass
+    finally: clients-=1
