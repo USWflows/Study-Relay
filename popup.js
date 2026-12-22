@@ -1,0 +1,1 @@
+async function check(){let el=document.getElementById('status');try{let s=await chrome.runtime.sendMessage({type:'check'});el.textContent=s.online?`Online — ${s.latency} ms`:'Offline — start server.py'}catch{el.textContent='Connection check failed'}}document.getElementById('check').onclick=check;check();

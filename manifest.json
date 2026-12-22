@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Study Relay Connector","version":"2.0.0","permissions":["alarms","storage"],"host_permissions":["http://127.0.0.1:8765/*"],"background":{"service_worker":"background.js"},"action":{"default_popup":"popup.html"}}
